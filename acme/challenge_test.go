@@ -15,6 +15,9 @@
 package acme
 
 import (
+	"crypto/rsa"
+	"encoding/base64"
+	"math/big"
 	"testing"
 )
 
@@ -74,6 +77,21 @@ func TestChallenge_DNSPersist01TXTRecordName(t *testing.T) {
 			identifier: Identifier{Type: "dns", Value: "sub.example.com"},
 			expected:   "_validation-persist.sub.example.com",
 		},
+		{
+			name:       "IPv4 identifier",
+			identifier: Identifier{Type: "ip", Value: "192.0.2.1"},
+			expected:   "_ip-validation-persist.1.2.0.192.in-addr.arpa",
+		},
+		{
+			name:       "IPv6 identifier",
+			identifier: Identifier{Type: "ip", Value: "2001:db8::1"},
+			expected:   "_ip-validation-persist.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa",
+		},
+		{
+			name:       "invalid IP identifier",
+			identifier: Identifier{Type: "ip", Value: "not-an-ip"},
+			expected:   "",
+		},
 	}
 
 	for _, test := range tests {
@@ -87,44 +105,146 @@ func TestChallenge_DNSPersist01TXTRecordName(t *testing.T) {
 	}
 }
 
+// rfc7638ExampleRSAKey constructs the RSA key from RFC 7638 §3.1 used by the
+// draft-ietf-acme-dns-persist-04 §13 test vectors (thumbprint
+// "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs").
+func rfc7638ExampleRSAKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	nBytes, err := base64.RawURLEncoding.DecodeString(
+		"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAt" +
+			"VT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn6" +
+			"4tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FD" +
+			"W2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n9" +
+			"1CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksIN" +
+			"HaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw",
+	)
+	if err != nil {
+		t.Fatalf("decoding modulus: %v", err)
+	}
+	return &rsa.PrivateKey{
+		PublicKey: rsa.PublicKey{
+			N: new(big.Int).SetBytes(nBytes),
+			E: 65537,
+		},
+	}
+}
+
 func TestChallenge_DNSPersist01TXTRecordValue(t *testing.T) {
-	account := Account{Location: "https://acme-v02.api.letsencrypt.org/acme/acct/12345"}
+	account := Account{
+		Location:   "https://ca.example/acct/123",
+		PrivateKey: rfc7638ExampleRSAKey(t),
+	}
 
 	tests := []struct {
 		name       string
+		identifier Identifier
 		issuer     string
 		wildcard   bool
+		cWildcard  bool
 		expected   string
 	}{
 		{
-			name:     "without wildcard",
-			issuer:   "letsencrypt.org",
-			wildcard: false,
-			expected: "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/12345",
+			name:       "draft-04 section 13.1/13.2 example.com",
+			identifier: Identifier{Type: "dns", Value: "example.com"},
+			issuer:     "authority.example",
+			wildcard:   false,
+			expected:   "authority.example; accountdigest=sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw",
 		},
 		{
-			name:     "with wildcard",
-			issuer:   "letsencrypt.org",
-			wildcard: true,
-			expected: "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/12345; policy=wildcard",
+			name:       "draft-04 section 13.4 with policy=wildcard",
+			identifier: Identifier{Type: "dns", Value: "example.com"},
+			issuer:     "authority.example",
+			wildcard:   true,
+			expected:   "authority.example; accountdigest=sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw; policy=wildcard",
 		},
 		{
-			name:     "different issuer",
-			issuer:   "ca.example.net",
-			wildcard: false,
-			expected: "ca.example.net; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/12345",
+			name:       "draft-04 with c.Wildcard set from authorization",
+			identifier: Identifier{Type: "dns", Value: "example.com"},
+			issuer:     "authority.example",
+			cWildcard:  true,
+			expected:   "authority.example; accountdigest=sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw; policy=wildcard",
+		},
+		{
+			name:       "draft-04 section 13.2 A-label uppercase and trailing dot",
+			identifier: Identifier{Type: "dns", Value: "XN--FA-HIA.example."},
+			issuer:     "authority.example",
+			wildcard:   false,
+			expected:   "authority.example; accountdigest=sha-256/dc3zyKBvsc9_vyWQoZSyM4fgcN0d7jnr61730r7ekAw",
+		},
+		{
+			name:       "draft-04 section 13.2 domain-omitted opt-out (*)",
+			identifier: Identifier{Type: "dns", Value: "*"},
+			issuer:     "authority.example",
+			wildcard:   false,
+			expected:   "authority.example; accountdigest=sha-256/NpDnSwUthQK8zCgFdefYxAdAVPnygMLbs9US6oO-5ug",
+		},
+		{
+			name:       "draft-04 section 7.3 IPv4 192.0.2.1",
+			identifier: Identifier{Type: "ip", Value: "192.0.2.1"},
+			issuer:     "authority.example",
+			wildcard:   true, // ignored for IP identifiers
+			expected:   "authority.example; accountdigest=sha-256/CnwSwHOHJbE-X_FSkydPTw6dGMovluSdRsY3_tmA-0E",
+		},
+		{
+			name:       "draft-04 section 7.3 IPv6 2001:db8::1",
+			identifier: Identifier{Type: "ip", Value: "2001:db8::1"},
+			issuer:     "authority.example",
+			wildcard:   false,
+			expected:   "authority.example; accountdigest=sha-256/9RLd7iwi0v30KV01dsPwGvSBucGEYgsJhDNCxk8Nb9g",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			c := Challenge{
-				Identifier: Identifier{Type: "dns", Value: "example.com"},
+			c := Challenge{Identifier: test.identifier, Wildcard: test.cWildcard}
+			got, err := c.DNSPersist01TXTRecordValue(account, test.issuer, test.wildcard)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
-			got := c.DNSPersist01TXTRecordValue(account, test.issuer, test.wildcard)
 			if got != test.expected {
 				t.Errorf("DNSPersist01TXTRecordValue() = %q, want %q", got, test.expected)
 			}
 		})
+	}
+
+	// Verify invalid issuer, domain, or account inputs are rejected.
+	c := Challenge{Identifier: Identifier{Type: "dns", Value: "example.com"}}
+	for _, badIssuer := range []string{
+		"",
+		"ca.example; policy=wildcard",
+		"CA.example",
+		"ca.example.",
+		"ca..example",
+		"ca.example\x00",
+		"ca_example.com",
+		"-ca.example",
+		"ca-.example",
+		"ca/example.com",
+	} {
+		if _, err := c.DNSPersist01TXTRecordValue(account, badIssuer, false); err == nil {
+			t.Errorf("expected error for invalid issuerDomainName %q, got nil", badIssuer)
+		}
+	}
+	longLabel := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // 64 octets
+	for _, badDomain := range []string{
+		"",
+		".",
+		"*.",
+		"*.example.com",
+		"sub.*.example.com",
+		".example.com",
+		"example..com",
+		"example.com..",
+		longLabel + ".example.com",
+	} {
+		if _, err := DNSPersist01AccountDigest(account, badDomain); err == nil {
+			t.Errorf("expected error for invalid domain %q, got nil", badDomain)
+		}
+	}
+	if _, err := DNSPersist01AccountDigest(Account{PrivateKey: account.PrivateKey}, "example.com"); err == nil {
+		t.Error("expected error for missing account location, got nil")
+	}
+	if _, err := DNSPersist01AccountDigest(Account{Location: account.Location}, "example.com"); err == nil {
+		t.Error("expected error for missing account private key, got nil")
 	}
 }
