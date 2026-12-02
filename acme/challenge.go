@@ -107,7 +107,7 @@ type Challenge struct {
 	// in a dns-persist-01 challenge. The client selects one to use when
 	// constructing the persistent TXT record value.
 	// Each name is in A-label format, lowercase, without trailing dot.
-	// draft-ietf-acme-dns-persist-03 §3.1
+	// draft-ietf-acme-dns-persist-04 §3.1
 	IssuerDomainNames []string `json:"issuerDomainNames,omitempty"`
 }
 
@@ -186,7 +186,7 @@ func (c Challenge) MailReply00KeyAuthorization(mailSubject string) (string, erro
 // DNSPersist01TXTRecordName returns the name of the TXT record to create
 // for the dns-persist-01 challenge. For "ip" identifiers, it returns
 // "_ip-validation-persist.<reverse-name>" under in-addr.arpa or ip6.arpa.
-// draft-ietf-acme-dns-persist-03 §§4, 7.1
+// draft-ietf-acme-dns-persist-04 §§4, 7.1
 func (c Challenge) DNSPersist01TXTRecordName() string {
 	if c.Identifier.Type == "ip" {
 		rev, err := ipReverseZoneName(c.Identifier.Value)
@@ -198,20 +198,15 @@ func (c Challenge) DNSPersist01TXTRecordName() string {
 	return "_validation-persist." + c.Identifier.Value
 }
 
-// DNSPersist01HashedAccountURI computes the domain-scoped or wildcard
-// ("*") hashed account URI for a dns-persist-01 TXT record:
+// DNSPersist01AccountDigest computes the domain-scoped or domain-omitted
+// ("*") accountdigest parameter value for a dns-persist-01 TXT record:
 //
-//	<accountHashPrefix>sha-256/<base64url(SHA-256(len || domain || keyThumbprint || account.Location))>
+//	sha-256/<base64url(SHA-256(len || domain || keyThumbprint || account.Location))>
 //
-// accountHashPrefix comes from the ACME server's directory meta.accountHashPrefix
-// field (for example, "https://ca.example/account-hash/"). domain is the
-// domain being validated (or "*" for a domain-wildcard record, or the reverse
-// zone name for an IP identifier).
-// draft-ietf-acme-dns-persist-03 §§4.1, 12.2
-func DNSPersist01HashedAccountURI(a Account, accountHashPrefix, domain string) (string, error) {
-	if !isValidAccountHashPrefix(accountHashPrefix) {
-		return "", fmt.Errorf("invalid or missing accountHashPrefix %q", accountHashPrefix)
-	}
+// domain is the domain being validated (or "*" for the domain-omitted opt-out
+// form, or the reverse zone name for an IP identifier).
+// draft-ietf-acme-dns-persist-04 §§4.1, 12.2
+func DNSPersist01AccountDigest(a Account, domain string) (string, error) {
 	if a.Location == "" {
 		return "", fmt.Errorf("missing account location")
 	}
@@ -224,16 +219,11 @@ func DNSPersist01HashedAccountURI(a Account, accountHashPrefix, domain string) (
 	}
 	canonDomain := "*"
 	if domain != "*" {
-		canonDomain = strings.TrimSuffix(domain, ".")
-		if canonDomain == "" || len(canonDomain) > 253 || canonDomain == "*" || strings.HasPrefix(canonDomain, "*.") {
-			return "", fmt.Errorf("invalid domain %q", domain)
+		var err error
+		canonDomain, err = normalizeDNSPersistDomain(domain)
+		if err != nil {
+			return "", err
 		}
-		for i := 0; i < len(canonDomain); i++ {
-			if canonDomain[i] <= 0x20 || canonDomain[i] >= 0x7f {
-				return "", fmt.Errorf("invalid character in domain %q", domain)
-			}
-		}
-		canonDomain = strings.ToLower(canonDomain)
 	}
 
 	h := sha256.New()
@@ -243,20 +233,60 @@ func DNSPersist01HashedAccountURI(a Account, accountHashPrefix, domain string) (
 	h.Write([]byte(a.Location))
 
 	digest := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-	return accountHashPrefix + "sha-256/" + digest, nil
+	return "sha-256/" + digest, nil
+}
+
+// normalizeDNSPersistDomain strips one optional trailing dot, validates ASCII
+// DNS label structure (1..63 octets per label, total <= 253 octets, no empty
+// labels, no control/whitespace/wildcard characters), and lowercases the result.
+func normalizeDNSPersistDomain(domain string) (string, error) {
+	canon := strings.TrimSuffix(domain, ".")
+	if canon == "" || len(canon) > 253 || strings.HasPrefix(canon, ".") || strings.HasSuffix(canon, ".") || strings.Contains(canon, "..") {
+		return "", fmt.Errorf("invalid domain %q", domain)
+	}
+	labelLen := 0
+	for i := 0; i < len(canon); i++ {
+		b := canon[i]
+		if b == '.' {
+			if labelLen == 0 || labelLen > 63 {
+				return "", fmt.Errorf("invalid domain %q", domain)
+			}
+			labelLen = 0
+			continue
+		}
+		if b <= 0x20 || b >= 0x7f || b == '*' || b == ';' {
+			return "", fmt.Errorf("invalid character in domain %q", domain)
+		}
+		labelLen++
+		if labelLen > 63 {
+			return "", fmt.Errorf("invalid domain %q", domain)
+		}
+	}
+	return strings.ToLower(canon), nil
+}
+
+// isValidDNSPersistIssuer checks that issuerDomainName is a canonical
+// lowercase ASCII domain name with no trailing dot, no empty or >63-octet
+// labels, total length <= 253, and no control/whitespace/semicolon characters
+// (draft-ietf-acme-dns-persist-04 §§3.1, 4.1).
+func isValidDNSPersistIssuer(issuer string) bool {
+	if issuer == "" || strings.HasSuffix(issuer, ".") {
+		return false
+	}
+	canon, err := normalizeDNSPersistDomain(issuer)
+	return err == nil && canon == issuer
 }
 
 // DNSPersist01TXTRecordValue constructs the TXT record RDATA for the
 // dns-persist-01 challenge using RFC 8659 issue-value syntax.
 //
-// accountHashPrefix comes from the ACME server's directory meta.accountHashPrefix
-// field. issuerDomainName should be selected from the challenge's (or directory
-// meta's) IssuerDomainNames field. When wildcard or c.Wildcard is true,
-// "policy=wildcard" is appended, which authorizes issuance of wildcard
-// certificates and certificates for subdomains.
-// draft-ietf-acme-dns-persist-03 §§4.1, 12.2
-func (c Challenge) DNSPersist01TXTRecordValue(a Account, accountHashPrefix, issuerDomainName string, wildcard bool) (string, error) {
-	if issuerDomainName == "" || strings.ContainsAny(issuerDomainName, "; \t\r\n") {
+// issuerDomainName should be selected from the challenge's (or directory
+// meta's) IssuerDomainNames field. When wildcard or c.Wildcard is true for a
+// DNS identifier, "policy=wildcard" is appended, which authorizes issuance of
+// wildcard certificates and certificates for subdomains.
+// draft-ietf-acme-dns-persist-04 §§4.1, 12.2
+func (c Challenge) DNSPersist01TXTRecordValue(a Account, issuerDomainName string, wildcard bool) (string, error) {
+	if !isValidDNSPersistIssuer(issuerDomainName) {
 		return "", fmt.Errorf("invalid or missing issuer domain name %q", issuerDomainName)
 	}
 	domain := c.Identifier.Value
@@ -267,38 +297,15 @@ func (c Challenge) DNSPersist01TXTRecordValue(a Account, accountHashPrefix, issu
 		}
 		domain = rev
 	}
-	hashedURI, err := DNSPersist01HashedAccountURI(a, accountHashPrefix, domain)
+	accountDigest, err := DNSPersist01AccountDigest(a, domain)
 	if err != nil {
 		return "", err
 	}
-	value := issuerDomainName + "; accounturi=" + hashedURI
+	value := issuerDomainName + "; accountdigest=" + accountDigest
 	if (wildcard || c.Wildcard) && c.Identifier.Type != "ip" {
 		value += "; policy=wildcard"
 	}
 	return value, nil
-}
-
-// isValidAccountHashPrefix verifies that accountHashPrefix is non-empty and
-// contains only characters permitted in both an RFC 8659 CAA parameter value
-// (%x21-3A / %x3C-7E, excluding ';' and whitespace) and an RFC 3986 URI
-// (reserved / unreserved / "%").
-// draft-ietf-acme-dns-persist-03 §4.1
-func isValidAccountHashPrefix(prefix string) bool {
-	if prefix == "" {
-		return false
-	}
-	for i := 0; i < len(prefix); i++ {
-		b := prefix[i]
-		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
-			continue
-		}
-		switch b {
-		case '-', '.', '_', '~', '%', ':', '/', '?', '#', '[', ']', '@', '!', '$', '&', '\'', '(', ')', '*', '+', ',', '=':
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 func ipReverseZoneName(ipStr string) (string, error) {
@@ -342,5 +349,5 @@ const (
 	ChallengeTypeEmailReply00   = "email-reply-00"   // RFC 8823 §5.2
 	ChallengeTypeAuthorityToken = "tkauth-01"        // RFC 9447 §3 - ACME Authority Token challenge type
 	ChallengeTypeDNSAccount01   = "dns-account-01"   // draft-ietf-acme-dns-account-label-01 §5
-	ChallengeTypeDNSPersist01   = "dns-persist-01"   // draft-ietf-acme-dns-persist-03
+	ChallengeTypeDNSPersist01   = "dns-persist-01"   // draft-ietf-acme-dns-persist-04
 )

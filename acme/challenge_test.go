@@ -106,7 +106,7 @@ func TestChallenge_DNSPersist01TXTRecordName(t *testing.T) {
 }
 
 // rfc7638ExampleRSAKey constructs the RSA key from RFC 7638 §3.1 used by the
-// draft-ietf-acme-dns-persist-03 §13 test vectors (thumbprint
+// draft-ietf-acme-dns-persist-04 §13 test vectors (thumbprint
 // "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs").
 func rfc7638ExampleRSAKey(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
@@ -134,63 +134,70 @@ func TestChallenge_DNSPersist01TXTRecordValue(t *testing.T) {
 		Location:   "https://ca.example/acct/123",
 		PrivateKey: rfc7638ExampleRSAKey(t),
 	}
-	prefix := "https://ca.example/account-hash/"
 
 	tests := []struct {
 		name       string
 		identifier Identifier
 		issuer     string
 		wildcard   bool
+		cWildcard  bool
 		expected   string
 	}{
 		{
-			name:       "draft-03 section 13.1/13.2 example.com",
+			name:       "draft-04 section 13.1/13.2 example.com",
 			identifier: Identifier{Type: "dns", Value: "example.com"},
 			issuer:     "authority.example",
 			wildcard:   false,
-			expected:   "authority.example; accounturi=https://ca.example/account-hash/sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw",
+			expected:   "authority.example; accountdigest=sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw",
 		},
 		{
-			name:       "draft-03 section 13.4 with policy=wildcard",
+			name:       "draft-04 section 13.4 with policy=wildcard",
 			identifier: Identifier{Type: "dns", Value: "example.com"},
 			issuer:     "authority.example",
 			wildcard:   true,
-			expected:   "authority.example; accounturi=https://ca.example/account-hash/sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw; policy=wildcard",
+			expected:   "authority.example; accountdigest=sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw; policy=wildcard",
 		},
 		{
-			name:       "draft-03 section 13.2 A-label uppercase and trailing dot",
+			name:       "draft-04 with c.Wildcard set from authorization",
+			identifier: Identifier{Type: "dns", Value: "example.com"},
+			issuer:     "authority.example",
+			cWildcard:  true,
+			expected:   "authority.example; accountdigest=sha-256/5SQm7n6tPh2-PlLbCKGnViTXX5z19SCN4cPGQHSk-kw; policy=wildcard",
+		},
+		{
+			name:       "draft-04 section 13.2 A-label uppercase and trailing dot",
 			identifier: Identifier{Type: "dns", Value: "XN--FA-HIA.example."},
 			issuer:     "authority.example",
 			wildcard:   false,
-			expected:   "authority.example; accounturi=https://ca.example/account-hash/sha-256/dc3zyKBvsc9_vyWQoZSyM4fgcN0d7jnr61730r7ekAw",
+			expected:   "authority.example; accountdigest=sha-256/dc3zyKBvsc9_vyWQoZSyM4fgcN0d7jnr61730r7ekAw",
 		},
 		{
-			name:       "draft-03 section 13.2 domain-wildcard (*)",
+			name:       "draft-04 section 13.2 domain-omitted opt-out (*)",
 			identifier: Identifier{Type: "dns", Value: "*"},
 			issuer:     "authority.example",
 			wildcard:   false,
-			expected:   "authority.example; accounturi=https://ca.example/account-hash/sha-256/NpDnSwUthQK8zCgFdefYxAdAVPnygMLbs9US6oO-5ug",
+			expected:   "authority.example; accountdigest=sha-256/NpDnSwUthQK8zCgFdefYxAdAVPnygMLbs9US6oO-5ug",
 		},
 		{
-			name:       "draft-03 section 7.3 IPv4 192.0.2.1",
+			name:       "draft-04 section 7.3 IPv4 192.0.2.1",
 			identifier: Identifier{Type: "ip", Value: "192.0.2.1"},
 			issuer:     "authority.example",
-			wildcard:   false,
-			expected:   "authority.example; accounturi=https://ca.example/account-hash/sha-256/CnwSwHOHJbE-X_FSkydPTw6dGMovluSdRsY3_tmA-0E",
+			wildcard:   true, // ignored for IP identifiers
+			expected:   "authority.example; accountdigest=sha-256/CnwSwHOHJbE-X_FSkydPTw6dGMovluSdRsY3_tmA-0E",
 		},
 		{
-			name:       "draft-03 section 7.3 IPv6 2001:db8::1",
+			name:       "draft-04 section 7.3 IPv6 2001:db8::1",
 			identifier: Identifier{Type: "ip", Value: "2001:db8::1"},
 			issuer:     "authority.example",
 			wildcard:   false,
-			expected:   "authority.example; accounturi=https://ca.example/account-hash/sha-256/9RLd7iwi0v30KV01dsPwGvSBucGEYgsJhDNCxk8Nb9g",
+			expected:   "authority.example; accountdigest=sha-256/9RLd7iwi0v30KV01dsPwGvSBucGEYgsJhDNCxk8Nb9g",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			c := Challenge{Identifier: test.identifier}
-			got, err := c.DNSPersist01TXTRecordValue(account, prefix, test.issuer, test.wildcard)
+			c := Challenge{Identifier: test.identifier, Wildcard: test.cWildcard}
+			got, err := c.DNSPersist01TXTRecordValue(account, test.issuer, test.wildcard)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -200,17 +207,40 @@ func TestChallenge_DNSPersist01TXTRecordValue(t *testing.T) {
 		})
 	}
 
-	// Verify invalid accountHashPrefix, issuer, or wildcard domain inputs are rejected.
+	// Verify invalid issuer, domain, or account inputs are rejected.
 	c := Challenge{Identifier: Identifier{Type: "dns", Value: "example.com"}}
-	for _, badPrefix := range []string{"", "https://ca.example/account-hash/;x=", "https://ca.example/account hash/"} {
-		if _, err := c.DNSPersist01TXTRecordValue(account, badPrefix, "ca.example", false); err == nil {
-			t.Errorf("expected error for invalid accountHashPrefix %q, got nil", badPrefix)
+	for _, badIssuer := range []string{
+		"",
+		"ca.example; policy=wildcard",
+		"CA.example",
+		"ca.example.",
+		"ca..example",
+		"ca.example\x00",
+	} {
+		if _, err := c.DNSPersist01TXTRecordValue(account, badIssuer, false); err == nil {
+			t.Errorf("expected error for invalid issuerDomainName %q, got nil", badIssuer)
 		}
 	}
-	if _, err := c.DNSPersist01TXTRecordValue(account, prefix, "ca.example; policy=wildcard", false); err == nil {
-		t.Error("expected error for issuerDomainName containing ';', got nil")
+	longLabel := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // 64 octets
+	for _, badDomain := range []string{
+		"",
+		".",
+		"*.",
+		"*.example.com",
+		"sub.*.example.com",
+		".example.com",
+		"example..com",
+		"example.com..",
+		longLabel + ".example.com",
+	} {
+		if _, err := DNSPersist01AccountDigest(account, badDomain); err == nil {
+			t.Errorf("expected error for invalid domain %q, got nil", badDomain)
+		}
 	}
-	if _, err := DNSPersist01HashedAccountURI(account, prefix, "*.example.com"); err == nil {
-		t.Error("expected error for unstripped wildcard domain '*.example.com', got nil")
+	if _, err := DNSPersist01AccountDigest(Account{PrivateKey: account.PrivateKey}, "example.com"); err == nil {
+		t.Error("expected error for missing account location, got nil")
+	}
+	if _, err := DNSPersist01AccountDigest(Account{Location: account.Location}, "example.com"); err == nil {
+		t.Error("expected error for missing account private key, got nil")
 	}
 }
