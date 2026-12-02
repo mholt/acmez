@@ -266,15 +266,29 @@ func normalizeDNSPersistDomain(domain string) (string, error) {
 }
 
 // isValidDNSPersistIssuer checks that issuerDomainName is a canonical
-// lowercase ASCII domain name with no trailing dot, no empty or >63-octet
-// labels, total length <= 253, and no control/whitespace/semicolon characters
-// (draft-ietf-acme-dns-persist-04 §§3.1, 4.1).
+// lowercase RFC 8659 §4.2 issuer-domain-name: LDH labels of 1..63 ASCII
+// bytes ([a-z0-9-], starting and ending in [a-z0-9]), no trailing dot, and
+// total length <= 253 (draft-ietf-acme-dns-persist-04 §§3.1, 4.1).
 func isValidDNSPersistIssuer(issuer string) bool {
-	if issuer == "" || strings.HasSuffix(issuer, ".") {
+	if issuer == "" || len(issuer) > 253 {
 		return false
 	}
-	canon, err := normalizeDNSPersistDomain(issuer)
-	return err == nil && canon == issuer
+	for _, label := range strings.Split(issuer, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			b := label[i]
+			if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 // DNSPersist01TXTRecordValue constructs the TXT record RDATA for the

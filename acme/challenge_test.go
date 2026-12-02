@@ -216,6 +216,10 @@ func TestChallenge_DNSPersist01TXTRecordValue(t *testing.T) {
 		"ca.example.",
 		"ca..example",
 		"ca.example\x00",
+		"ca_example.com",
+		"-ca.example",
+		"ca-.example",
+		"ca/example.com",
 	} {
 		if _, err := c.DNSPersist01TXTRecordValue(account, badIssuer, false); err == nil {
 			t.Errorf("expected error for invalid issuerDomainName %q, got nil", badIssuer)
