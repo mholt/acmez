@@ -35,6 +35,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+
+	"golang.org/x/crypto/cryptobyte"
+	"golang.org/x/crypto/cryptobyte/asn1"
 )
 
 var errUnsupportedKey = fmt.Errorf("unknown key type; only RSA and ECDSA are supported")
@@ -197,32 +200,31 @@ func jwsFinal(sig []byte, phead, payload string) ([]byte, error) {
 	return result, nil
 }
 
-// jwsSign signs the digest using the given key.
-// The hash is unused for ECDSA keys.
-//
-// Note: non-stdlib crypto.Signer implementations are expected to return
-// the signature in the format as specified in RFC7518.
-// See https://tools.ietf.org/html/rfc7518 for more details.
+// jwsSign converts ECDSA signatures from the DER encoding specified by
+// crypto.Signer to the fixed-width R || S encoding of RFC 7518 §3.4.
 func jwsSign(key crypto.Signer, hash crypto.Hash, digest []byte) ([]byte, error) {
-	if key, ok := key.(*ecdsa.PrivateKey); ok {
-		// The key.Sign method of ecdsa returns ASN1-encoded signature.
-		// So, we use the package Sign function instead
-		// to get R and S values directly and format the result accordingly.
-		r, s, err := ecdsa.Sign(rand.Reader, key, digest)
-		if err != nil {
-			return nil, err
-		}
-		rb, sb := r.Bytes(), s.Bytes()
-		size := key.Params().BitSize / 8
-		if size%8 > 0 {
-			size++
-		}
-		sig := make([]byte, size*2)
-		copy(sig[size-len(rb):], rb)
-		copy(sig[size*2-len(sb):], sb)
+	sig, err := key.Sign(rand.Reader, digest, hash)
+	if err != nil {
+		return nil, err
+	}
+	pub, ok := key.Public().(*ecdsa.PublicKey)
+	if !ok {
 		return sig, nil
 	}
-	return key.Sign(rand.Reader, digest, hash)
+
+	var r, s big.Int
+	var seq cryptobyte.String
+	der := cryptobyte.String(sig)
+	if !der.ReadASN1(&seq, asn1.SEQUENCE) || !der.Empty() ||
+		!seq.ReadASN1Integer(&r) || !seq.ReadASN1Integer(&s) || !seq.Empty() ||
+		r.Sign() <= 0 || s.Sign() <= 0 || r.Cmp(pub.Params().N) >= 0 || s.Cmp(pub.Params().N) >= 0 {
+		return nil, fmt.Errorf("invalid DER-encoded ECDSA signature from crypto.Signer")
+	}
+	size := (pub.Params().BitSize + 7) / 8
+	raw := make([]byte, 2*size)
+	r.FillBytes(raw[:size])
+	s.FillBytes(raw[size:])
+	return raw, nil
 }
 
 // jwsHasher indicates suitable JWS algorithm name and a hash function

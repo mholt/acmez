@@ -327,7 +327,8 @@ func (c *Client) RevokeCertificate(ctx context.Context, account Account, cert *x
 	// they can be signed with either an account key pair or the key pair in
 	// the certificate." §7.6
 	kid := ""
-	if certKey == account.PrivateKey {
+	// A signer may be non-comparable or wrap the same key in another instance.
+	if pub, ok := certKey.Public().(interface{ Equal(crypto.PublicKey) bool }); ok && account.PrivateKey != nil && pub.Equal(account.PrivateKey.Public()) {
 		kid = account.Location
 	}
 
