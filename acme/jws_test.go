@@ -33,6 +33,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -356,12 +357,13 @@ func TestJWSEncodeJSONEC(t *testing.T) {
 
 type customTestSigner struct {
 	sig []byte
+	err error
 	pub crypto.PublicKey
 }
 
 func (s *customTestSigner) Public() crypto.PublicKey { return s.pub }
 func (s *customTestSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
-	return s.sig, nil
+	return s.sig, s.err
 }
 
 func TestJWSEncodeJSONCustom(t *testing.T) {
@@ -369,9 +371,6 @@ func TestJWSEncodeJSONCustom(t *testing.T) {
 	const (
 		// printf '{"Msg":"hello"}' | b64raw
 		payload = "eyJNc2ciOiJoZWxsbyJ9"
-		// printf 'testsig' | b64raw
-		testsig = "dGVzdHNpZw"
-
 		// printf '{"alg":"ES256","jwk":{"crv":"P-256","kty":"EC","x":<testKeyECPubY>,"y":<testKeyECPubY>},"nonce":"nonce","url":"url"}' | b64raw
 		es256phead = "eyJhbGciOiJFUzI1NiIsImp3ayI6eyJjcnYiOiJQLTI1NiIsImt0" +
 			"eSI6IkVDIiwieCI6IjVsaEV1ZzV4SzR4QkRaMm5BYmF4THRhTGl2" +
@@ -395,18 +394,16 @@ func TestJWSEncodeJSONCustom(t *testing.T) {
 
 	tt := []struct {
 		alg, phead string
-		pub        crypto.PublicKey
+		key        crypto.Signer
 	}{
-		{"ES256", es256phead, testKeyEC.Public()},
-		{"RS256", rs256phead, testKey.Public()},
+		{"ES256", es256phead, testKeyEC},
+		{"ES384", "", testKeyEC384},
+		{"ES512", "", testKeyEC512},
+		{"RS256", rs256phead, testKey},
 	}
 	for _, tc := range tt {
-		tc := tc
 		t.Run(tc.alg, func(t *testing.T) {
-			signer := &customTestSigner{
-				sig: []byte("testsig"),
-				pub: tc.pub,
-			}
+			signer := opaqueSigner{Signer: tc.key}
 			b, err := jwsEncodeJSON(claims, signer, noKeyID, "nonce", "url")
 			if err != nil {
 				t.Fatal(err)
@@ -415,16 +412,60 @@ func TestJWSEncodeJSONCustom(t *testing.T) {
 			if err := json.Unmarshal(b, &j); err != nil {
 				t.Fatal(err)
 			}
-			if j.Protected != tc.phead {
+			if tc.phead != "" && j.Protected != tc.phead {
 				t.Errorf("j.Protected = %q\nwant %q", j.Protected, tc.phead)
 			}
 			if j.Payload != payload {
 				t.Errorf("j.Payload = %q\nwant %q", j.Payload, payload)
 			}
-			if j.Signature != testsig {
-				t.Errorf("j.Signature = %q\nwant %q", j.Signature, testsig)
+			sig, err := base64.RawURLEncoding.DecodeString(j.Signature)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, hash := jwsHasher(signer.Public())
+			h := hash.New()
+			io.WriteString(h, j.Protected+"."+j.Payload)
+			digest := h.Sum(nil)
+			switch pub := signer.Public().(type) {
+			case *ecdsa.PublicKey:
+				n := (pub.Params().BitSize + 7) / 8
+				if len(sig) != 2*n || !ecdsa.Verify(pub, digest, new(big.Int).SetBytes(sig[:n]), new(big.Int).SetBytes(sig[n:])) {
+					t.Fatalf("invalid %s signature (%d bytes)", tc.alg, len(sig))
+				}
+			case *rsa.PublicKey:
+				if err := rsa.VerifyPKCS1v15(pub, hash, digest, sig); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
+	}
+}
+
+// Expose only the signer interface, without requiring a comparable implementation.
+type opaqueSigner struct {
+	crypto.Signer
+	_ []byte
+}
+
+func TestJWSSignerErrors(t *testing.T) {
+	failed := errors.New("signer unavailable")
+	signer := &customTestSigner{pub: testKeyEC.Public(), err: failed}
+	if _, err := jwsEncodeJSON(nil, signer, noKeyID, "nonce", "url"); !errors.Is(err, failed) {
+		t.Fatalf("got %v, want signer error", err)
+	}
+	signer.err = nil
+	for _, sig := range [][]byte{
+		make([]byte, 64),                     // raw JWS format
+		{0x30, 3, 2, 1, 1},                   // missing S
+		{0x30, 6, 2, 1, 0, 2, 1, 1},          // zero R
+		{0x30, 6, 2, 1, 1, 2, 1, 1, 0},       // trailing byte
+		{0x30, 9, 2, 1, 1, 2, 1, 1, 2, 1, 1}, // extra integer
+		append([]byte{0x30, 38, 2, 1, 1, 2, 33, 1}, make([]byte, 32)...), // oversized S
+	} {
+		signer.sig = sig
+		if _, err := jwsEncodeJSON(nil, signer, noKeyID, "nonce", "url"); err == nil {
+			t.Errorf("accepted invalid ECDSA signature %x", sig)
+		}
 	}
 }
 

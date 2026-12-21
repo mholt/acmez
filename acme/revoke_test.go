@@ -173,3 +173,15 @@ func TestRevokeCertificateWithNoKeyAtAllErrors(t *testing.T) {
 	}
 	fmt.Fprintf(io.Discard, "%v", err)
 }
+
+func TestRevokeCertificateOpaqueSigner(t *testing.T) {
+	client, header := revokeTestServer(t)
+	account := revokeTestAccount(t)
+	account.PrivateKey = opaqueSigner{Signer: account.PrivateKey}
+	if err := client.RevokeCertificate(t.Context(), account, revokeTestCert(t), account.PrivateKey, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := header()["kid"]; got != account.Location {
+		t.Fatalf("kid = %v, want %s", got, account.Location)
+	}
+}

@@ -88,7 +88,8 @@ type Account struct {
 	// not serialized as JSON and must be stored separately (usually
 	// a PEM-encoded file).
 	//
-	// This is a required field when creating a new account.
+	// This is a required field when creating a new account. ECDSA signers
+	// must return ASN.1 DER signatures as specified by crypto.Signer.
 	PrivateKey crypto.Signer `json:"-"`
 }
 
