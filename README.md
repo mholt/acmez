@@ -50,6 +50,13 @@ go get github.com/mholt/acmez/v3
 See the [`examples` folder](https://github.com/mholt/acmez/tree/master/examples) for tutorials on how to use either package. **Most users should follow the [porcelain guide](https://github.com/mholt/acmez/blob/master/examples/porcelain/main.go) to get started.**
 
 
+### Certificate properties and optional alternates
+
+Certificate downloads accept ordinary PEM chains and the [certificate properties format](https://www.ietf.org/archive/id/draft-ietf-tls-trust-anchor-ids-08.html#section-7). Each `acme.Certificate` keeps the certificates in `ChainPEM` and exposes the binary `TrustAnchorID` and `TrustAnchorGroups` separately. These values help a TLS server select a path. They do not establish trust.
+
+Deploy the preferred chain without waiting for [optional alternates](https://www.ietf.org/archive/id/draft-ietf-plants-merkle-tree-certs-09.html#section-9.1). To fetch one later, call `client.GetCertificateChain(ctx, account, url)` with a URL from `cert.OptionalAlternates` and the original ACME account. If the CA returns HTTP 202, use `errors.As` to extract a `*acme.CertificatePendingError` and schedule another fetch at `RetryAfter`. Use your own backoff if the time is zero.
+
+
 ## Challenge solvers
 
 The `acmez` package is "bring-your-own-solver." It provides helper utilities for http-01, dns-01, and tls-alpn-01 challenges, but does not actually solve them for you. You must write or use an implementation of [`acmez.Solver`](https://pkg.go.dev/github.com/mholt/acmez/v3#Solver) in order to get certificates. How this is done depends on your environment/situation.
