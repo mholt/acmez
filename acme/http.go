@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"runtime"
@@ -410,6 +411,8 @@ func retryAfterTime(resp *http.Response) (time.Time, error) {
 	}
 	raSeconds, err := strconv.Atoi(raHeader)
 	if err == nil && raSeconds >= 0 {
+		// don't let a huge value overflow, which would result in a time in the past
+		raSeconds = int(min(int64(raSeconds), int64(math.MaxInt64/time.Second)))
 		return time.Now().Add(time.Duration(raSeconds) * time.Second), nil
 	}
 	return time.Parse(http.TimeFormat, raHeader)
