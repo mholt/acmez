@@ -158,3 +158,29 @@ func TestGetRenewalInfoRetriesUntilWindowIsValid(t *testing.T) {
 		t.Errorf("expected the second attempt's window, got end=%s", ari.SuggestedWindow.End)
 	}
 }
+
+func TestGetRenewalInfoWithQuery(t *testing.T) {
+	cert := ariTestCert()
+	id, err := ARIUniqueIdentifier(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "chain_attributes=ecc&hint=a%2Fb"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if want := "/renewal-info/" + id + "?" + query; r.RequestURI != want {
+			t.Errorf("ARI request URI = %q, want %q", r.RequestURI, want)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"suggestedWindow":{"start":"2030-01-01T00:00:00Z","end":"2030-01-02T00:00:00Z"}}`)
+	}))
+	defer srv.Close()
+
+	for _, path := range []string{"/renewal-info", "/renewal-info/"} {
+		c := new(Client)
+		c.dir.NewNonce = srv.URL + "/nonce"
+		c.dir.RenewalInfo = srv.URL + path + "?" + query
+		if _, err := c.GetRenewalInfo(t.Context(), cert); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
