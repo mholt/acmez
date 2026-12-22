@@ -34,6 +34,7 @@ In other words, the `acmez` package is **porcelain** while the `acme` package is
 	- [RFC 8737](https://www.rfc-editor.org/rfc/rfc8737.html) (tls-alpn-01 challenge)
 	- [RFC 8823](https://www.rfc-editor.org/rfc/rfc8823.html) (email-reply-00 challenge; S/MIME)
 	- DNS Labeled With ACME Account ID Challenge ([draft-ietf-acme-dns-account-label-01](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-account-label/01/))
+	- Persistent DNS validation ([draft-ietf-acme-dns-persist-04](https://datatracker.ietf.org/doc/html/draft-ietf-acme-dns-persist-04))
 - ACME Renewal Information (ARI) support ([RFC 9773](https://datatracker.ietf.org/doc/html/rfc9773))
 - ACME profiles ([draft-aaron-acme-profiles](https://datatracker.ietf.org/doc/draft-aaron-acme-profiles/))
 
@@ -73,6 +74,26 @@ client := acmez.Client{
 
 If you're implementing a tls-alpn-01 solver, the `acmez` package can help. It has the constant [`ACMETLS1Protocol`](https://pkg.go.dev/github.com/mholt/acmez/v3#pkg-constants) which you can use to identify challenge handshakes by inspecting the ClientHello's ALPN extension. Simply complete the handshake using a certificate from the [`acmez.TLSALPN01ChallengeCert()`](https://pkg.go.dev/github.com/mholt/acmez/v3#TLSALPN01ChallengeCert) function to solve the challenge.
 
+
+
+### Persistent DNS validation
+
+Support for [dns-persist-01 draft 04](https://datatracker.ietf.org/doc/html/draft-ietf-acme-dns-persist-04) is experimental. In your solver's `Present` method, choose an issuer from `challenge.IssuerDomainNames` and compute the TXT record with the registered account.
+
+```go
+opts := acme.DNSPersist01Options{IssuerDomainName: issuer}
+name, value, err := challenge.DNSPersist01TXTRecord(account, opts)
+if err != nil {
+	return err
+}
+return publishTXT(ctx, name, value)
+```
+
+For pre-provisioning, create an `acme.Challenge` with the target `Identifier` and the issuer names from `dir.Meta.IssuerDomainNames` when available. **Before delegating publication**, call `client.VerifyAccount(ctx, account)` with the current key and stop on error. Send only the record to the publisher over an authenticated channel. Leave persistent records in place during `CleanUp` and remove them when withdrawing authorization.
+
+The digest binds the account URL, account key, and domain. Before account key rollover, publish a second record using a copy of the account with the new key. Keep the old record until the new record has propagated and rollover succeeds. The legacy `DNSPersist01TXTRecordValue` helper produces a draft 00 `accounturi` record that must be kept separate.
+
+Wildcard, subordinate-name, and ancestor validation add `policy=wildcard`, which also authorizes issuance for subdomains. To select a parent record, set `opts.AncestorDomain` and return the same options from your solver's `Payload` method. With the low-level API, set `challenge.Payload = opts` before calling `InitiateChallenge`. Only `ancestorDomain` is sent to the CA.
 
 
 ## History

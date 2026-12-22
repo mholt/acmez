@@ -429,7 +429,19 @@ func TestJWSEncodeJSONCustom(t *testing.T) {
 }
 
 func TestJWKThumbprintRSA(t *testing.T) {
-	// Key example from RFC 7638
+	const expected = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+	th, err := jwkThumbprint(rfc7638ExampleRSAPublicKey(t))
+	if err != nil {
+		t.Error(err)
+	}
+	if th != expected {
+		t.Errorf("thumbprint = %q; want %q", th, expected)
+	}
+}
+
+// RFC 7638 §3.1 and draft-ietf-acme-dns-persist-04 §13 use the same key.
+func rfc7638ExampleRSAPublicKey(t *testing.T) *rsa.PublicKey {
+	t.Helper()
 	const base64N = "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAt" +
 		"VT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn6" +
 		"4tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FD" +
@@ -437,7 +449,6 @@ func TestJWKThumbprintRSA(t *testing.T) {
 		"1CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINH" +
 		"aQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw"
 	const base64E = "AQAB"
-	const expected = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 
 	b, err := base64.RawURLEncoding.DecodeString(base64N)
 	if err != nil {
@@ -451,14 +462,7 @@ func TestJWKThumbprintRSA(t *testing.T) {
 	}
 	e := new(big.Int).SetBytes(b)
 
-	pub := &rsa.PublicKey{N: n, E: int(e.Uint64())}
-	th, err := jwkThumbprint(pub)
-	if err != nil {
-		t.Error(err)
-	}
-	if th != expected {
-		t.Errorf("thumbprint = %q; want %q", th, expected)
-	}
+	return &rsa.PublicKey{N: n, E: int(e.Uint64())}
 }
 
 func TestJWKThumbprintEC(t *testing.T) {

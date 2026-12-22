@@ -20,7 +20,6 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"fmt"
-	"net/netip"
 	"strings"
 )
 
@@ -87,14 +86,17 @@ type Challenge struct {
 	// is for a wildcard domain name (RFC 8555 §7.1.4).
 	Wildcard bool `json:"wildcard,omitempty"`
 
+	// SubdomainAuthAllowed is copied from the parent authorization (RFC 9444).
+	SubdomainAuthAllowed bool `json:"subdomainAuthAllowed,omitempty"`
+
 	// From header of email must match with the "from" field of challenge object
 	// as described in RFC8823 §3.1 - 2, added on 3-6.3.1
 	From string `json:"from,omitempty"`
 
 	// Payload contains a JSON-marshallable value that will be sent to the CA
 	// when responding to challenges. If not set, an empty JSON body "{}" will
-	// be included in the POST request. This field is applicable when responding
-	// to "device-attest-01" challenges.
+	// be included in the POST request. Used for device-attest-01 and for
+	// selecting an ancestor with [DNSPersist01Options].
 	Payload any `json:"-"`
 
 	// TkAuthType is the Authority Token Subtype as described in RFC9447 §3
@@ -183,163 +185,6 @@ func (c Challenge) MailReply00KeyAuthorization(mailSubject string) (string, erro
 	return base64.RawURLEncoding.EncodeToString(h[:]), nil
 }
 
-// DNSPersist01TXTRecordName returns the name of the TXT record to create
-// for the dns-persist-01 challenge. For "ip" identifiers, it returns
-// "_ip-validation-persist.<reverse-name>" under in-addr.arpa or ip6.arpa.
-// draft-ietf-acme-dns-persist-04 §§4, 7.1
-func (c Challenge) DNSPersist01TXTRecordName() string {
-	if c.Identifier.Type == "ip" {
-		rev, err := ipReverseZoneName(c.Identifier.Value)
-		if err != nil {
-			return ""
-		}
-		return "_ip-validation-persist." + rev
-	}
-	return "_validation-persist." + c.Identifier.Value
-}
-
-// DNSPersist01AccountDigest computes the domain-scoped or domain-omitted
-// ("*") accountdigest parameter value for a dns-persist-01 TXT record:
-//
-//	sha-256/<base64url(SHA-256(len || domain || keyThumbprint || account.Location))>
-//
-// domain is the domain being validated (or "*" for the domain-omitted opt-out
-// form, or the reverse zone name for an IP identifier).
-// draft-ietf-acme-dns-persist-04 §§4.1, 12.2
-func DNSPersist01AccountDigest(a Account, domain string) (string, error) {
-	if a.Location == "" {
-		return "", fmt.Errorf("missing account location")
-	}
-	if a.PrivateKey == nil {
-		return "", fmt.Errorf("missing account private key")
-	}
-	thumbprint, err := jwkThumbprint(a.PrivateKey.Public())
-	if err != nil {
-		return "", fmt.Errorf("computing account JWK thumbprint: %w", err)
-	}
-	canonDomain := "*"
-	if domain != "*" {
-		var err error
-		canonDomain, err = normalizeDNSPersistDomain(domain)
-		if err != nil {
-			return "", err
-		}
-	}
-
-	h := sha256.New()
-	h.Write([]byte{byte(len(canonDomain))})
-	h.Write([]byte(canonDomain))
-	h.Write([]byte(thumbprint))
-	h.Write([]byte(a.Location))
-
-	digest := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-	return "sha-256/" + digest, nil
-}
-
-// normalizeDNSPersistDomain strips one optional trailing dot, validates ASCII
-// DNS label structure (1..63 octets per label, total <= 253 octets, no empty
-// labels, no control/whitespace/wildcard characters), and lowercases the result.
-func normalizeDNSPersistDomain(domain string) (string, error) {
-	canon := strings.TrimSuffix(domain, ".")
-	if canon == "" || len(canon) > 253 || strings.HasPrefix(canon, ".") || strings.HasSuffix(canon, ".") || strings.Contains(canon, "..") {
-		return "", fmt.Errorf("invalid domain %q", domain)
-	}
-	labelLen := 0
-	for i := 0; i < len(canon); i++ {
-		b := canon[i]
-		if b == '.' {
-			if labelLen == 0 || labelLen > 63 {
-				return "", fmt.Errorf("invalid domain %q", domain)
-			}
-			labelLen = 0
-			continue
-		}
-		if b <= 0x20 || b >= 0x7f || b == '*' || b == ';' {
-			return "", fmt.Errorf("invalid character in domain %q", domain)
-		}
-		labelLen++
-		if labelLen > 63 {
-			return "", fmt.Errorf("invalid domain %q", domain)
-		}
-	}
-	return strings.ToLower(canon), nil
-}
-
-// isValidDNSPersistIssuer checks that issuerDomainName is a canonical
-// lowercase RFC 8659 §4.2 issuer-domain-name: LDH labels of 1..63 ASCII
-// bytes ([a-z0-9-], starting and ending in [a-z0-9]), no trailing dot, and
-// total length <= 253 (draft-ietf-acme-dns-persist-04 §§3.1, 4.1).
-func isValidDNSPersistIssuer(issuer string) bool {
-	if issuer == "" || len(issuer) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(issuer, ".") {
-		if len(label) == 0 || len(label) > 63 {
-			return false
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for i := 0; i < len(label); i++ {
-			b := label[i]
-			if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' {
-				continue
-			}
-			return false
-		}
-	}
-	return true
-}
-
-// DNSPersist01TXTRecordValue constructs the TXT record RDATA for the
-// dns-persist-01 challenge using RFC 8659 issue-value syntax.
-//
-// issuerDomainName should be selected from the challenge's (or directory
-// meta's) IssuerDomainNames field. When wildcard or c.Wildcard is true for a
-// DNS identifier, "policy=wildcard" is appended, which authorizes issuance of
-// wildcard certificates and certificates for subdomains.
-// draft-ietf-acme-dns-persist-04 §§4.1, 12.2
-func (c Challenge) DNSPersist01TXTRecordValue(a Account, issuerDomainName string, wildcard bool) (string, error) {
-	if !isValidDNSPersistIssuer(issuerDomainName) {
-		return "", fmt.Errorf("invalid or missing issuer domain name %q", issuerDomainName)
-	}
-	domain := c.Identifier.Value
-	if c.Identifier.Type == "ip" {
-		rev, err := ipReverseZoneName(c.Identifier.Value)
-		if err != nil {
-			return "", err
-		}
-		domain = rev
-	}
-	accountDigest, err := DNSPersist01AccountDigest(a, domain)
-	if err != nil {
-		return "", err
-	}
-	value := issuerDomainName + "; accountdigest=" + accountDigest
-	if (wildcard || c.Wildcard) && c.Identifier.Type != "ip" {
-		value += "; policy=wildcard"
-	}
-	return value, nil
-}
-
-func ipReverseZoneName(ipStr string) (string, error) {
-	addr, err := netip.ParseAddr(ipStr)
-	if err != nil || addr.Zone() != "" {
-		return "", fmt.Errorf("invalid IP identifier %q", ipStr)
-	}
-	if addr.Is4() {
-		b := addr.As4()
-		return fmt.Sprintf("%d.%d.%d.%d.in-addr.arpa", b[3], b[2], b[1], b[0]), nil
-	}
-	b := addr.As16()
-	var sb strings.Builder
-	for i := len(b) - 1; i >= 0; i-- {
-		fmt.Fprintf(&sb, "%x.%x.", b[i]&0x0f, b[i]>>4)
-	}
-	sb.WriteString("ip6.arpa")
-	return sb.String(), nil
-}
-
 // InitiateChallenge "indicates to the server that it is ready for the challenge
 // validation by sending an empty JSON body ('{}') carried in a POST request to
 // the challenge URL (not the authorization URL)." §7.5.1
@@ -350,7 +195,15 @@ func (c *Client) InitiateChallenge(ctx context.Context, account Account, challen
 	if challenge.Payload == nil {
 		challenge.Payload = struct{}{}
 	}
-	_, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, challenge.URL, challenge.Payload, &challenge)
+	payload := challenge.Payload
+	if challenge.Type == ChallengeTypeDNSPersist01 {
+		validated, err := challenge.dnsPersistPayload(c.dir.Meta)
+		if err != nil {
+			return challenge, err
+		}
+		payload = validated
+	}
+	_, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, challenge.URL, payload, &challenge)
 	return challenge, err
 }
 
