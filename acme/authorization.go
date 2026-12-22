@@ -196,6 +196,9 @@ func (c *Client) PollAuthorization(ctx context.Context, account Account, authz A
 		case <-ctx.Done():
 			return authz, ctx.Err()
 		}
+		if time.Since(start) >= maxDuration {
+			break
+		}
 		// get the latest authz object
 		resp, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, authz.Location, nil, &authz)
 		if err != nil {
