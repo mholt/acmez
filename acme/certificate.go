@@ -180,7 +180,11 @@ func (c *Client) GetCertificateChain(ctx context.Context, account Account, certU
 		// provide one or more "Link: rel="up"" header fields pointing to an
 		// issuer or issuers so that ACME clients can build a certificate chain
 		// as defined in TLS (see Section 4.4.2 of [RFC8446])." (end of §7.4.2)
-		allUp := extractLinks(resp, "up")
+		// A chain is already complete, even if the server also links to the issuer.
+		var allUp []string
+		if bytes.Count(certChain.ChainPEM, []byte("-----BEGIN CERTIFICATE-----")) < 2 {
+			allUp = extractLinks(resp, "up")
+		}
 		for _, upURL := range allUp {
 			upCerts, err := c.GetCertificateChain(ctx, account, upURL)
 			if err != nil {
@@ -226,7 +230,10 @@ func (c *Client) GetCertificateChain(ctx context.Context, account Account, certU
 // parseProperties separates the TLS CertificatePropertyList from the
 // certificate-only PEM consumed by callers and ARI (draft-ietf-tls-trust-anchor-ids §7).
 func (cert *Certificate) parseProperties() error {
+	// allow empty lines around certificates
+	const newlines = "\r\n"
 	block, rest := pem.Decode(cert.ChainPEM)
+	rest = bytes.TrimLeft(rest, newlines)
 	if block == nil || block.Type != "CERTIFICATE PROPERTIES" || len(block.Headers) != 0 ||
 		!bytes.HasPrefix(cert.ChainPEM, []byte("-----BEGIN CERTIFICATE PROPERTIES-----")) {
 		return fmt.Errorf("missing leading CERTIFICATE PROPERTIES block")
@@ -240,7 +247,7 @@ func (cert *Certificate) parseProperties() error {
 			!bytes.HasPrefix(chain, []byte("-----BEGIN CERTIFICATE-----")) {
 			return fmt.Errorf("expected certificate PEM after properties")
 		}
-		chain = tail
+		chain = bytes.TrimLeft(tail, newlines)
 	}
 	cert.ChainPEM = rest
 	raw := cryptobyte.String(block.Bytes)

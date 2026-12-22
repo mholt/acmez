@@ -89,3 +89,10 @@ func TestRetryAfter(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryAfterDoesNotOverflow(t *testing.T) {
+	resp := &http.Response{Header: http.Header{"Retry-After": {"9999999999"}}}
+	if got, err := retryAfter(resp, 0); err != nil || got < 24*time.Hour {
+		t.Errorf("got %v (error: %v), want a long time in the future", got, err)
+	}
+}

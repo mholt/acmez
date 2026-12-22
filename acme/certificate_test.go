@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -180,6 +181,57 @@ func TestCertificatePropertiesFraming(t *testing.T) {
 		c := Certificate{ChainPEM: raw}
 		if err := c.parseProperties(); err == nil {
 			t.Error("accepted missing properties or certificate")
+		}
+	}
+}
+
+// Empty lines around PEM blocks and CRLF are harmless.
+func TestCertificatePropertiesNewlines(t *testing.T) {
+	const props = "-----BEGIN CERTIFICATE PROPERTIES-----\nAAA=\n-----END CERTIFICATE PROPERTIES-----\n"
+	cert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("test")}))
+	for _, tc := range []struct{ input, chain string }{
+		{props + "\n" + cert + "\n" + cert, cert + "\n" + cert},
+		{props + cert + "\n\n", cert + "\n\n"},
+		{strings.ReplaceAll(props+"\n"+cert+cert, "\n", "\r\n"), strings.ReplaceAll(cert+cert, "\n", "\r\n")},
+	} {
+		c := Certificate{ChainPEM: []byte(tc.input)}
+		if err := c.parseProperties(); err != nil || string(c.ChainPEM) != tc.chain {
+			t.Errorf("%q: got %q (error: %v), want %q", tc.input, c.ChainPEM, err, tc.chain)
+		}
+	}
+}
+
+// The issuer must only be downloaded if the response doesn't have it already.
+func TestGetCertificateChainUpLink(t *testing.T) {
+	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("test")})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Replay-Nonce", "bm9uY2U")
+		w.Header().Set("Content-Type", pemChain)
+		switch r.URL.Path {
+		case "/nonce":
+		case "/single":
+			w.Header().Set("Link", `<http://`+r.Host+`/issuer>;rel=up`)
+			w.Write(block)
+		case "/issuer":
+			w.Write(block)
+		case "/chain":
+			w.Header().Set("Link", `<http://`+r.Host+`/missing>;rel=up`)
+			w.Write(bytes.Repeat(block, 2))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{Directory: srv.URL, dir: Directory{NewNonce: srv.URL + "/nonce"}}
+	account := Account{PrivateKey: key, Location: srv.URL + "/account"}
+	for _, path := range []string{"/single", "/chain"} {
+		chains, err := client.GetCertificateChain(t.Context(), account, srv.URL+path)
+		if err != nil || len(chains) != 1 || !bytes.Equal(chains[0].ChainPEM, bytes.Repeat(block, 2)) {
+			t.Errorf("%s: got %d chains (error: %v), want one with 2 certificates", path, len(chains), err)
 		}
 	}
 }
