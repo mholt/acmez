@@ -78,6 +78,33 @@ func mustMarshal(t *testing.T, val any) []byte {
 	return data
 }
 
+func TestDNSPersistIncorrectResponseFallback(t *testing.T) {
+	client := Client{
+		Client:           &acme.Client{},
+		ChallengeSolvers: map[string]Solver{acme.ChallengeTypeDNS01: struct{ Solver }{}},
+	}
+	for _, typ := range []string{acme.ChallengeTypeDNSPersist01, acme.ChallengeTypeHTTP01} {
+		ch := acme.Challenge{Type: typ, Error: &acme.Problem{Type: acme.ProblemTypeIncorrectResponse}}
+		state := &authzState{
+			Authorization: acme.Authorization{
+				Status:     acme.StatusInvalid,
+				Challenges: []acme.Challenge{ch},
+			},
+			currentChallenge:    ch,
+			remainingChallenges: []acme.Challenge{{Type: acme.ChallengeTypeDNS01}},
+		}
+		err := client.pollAuthorization(t.Context(), acme.Account{}, state, failedChallengeMap{})
+		if err == nil || errors.As(err, &retryableErr{}) != (typ == acme.ChallengeTypeDNSPersist01) {
+			t.Errorf("unexpected fallback decision for %s: %v", typ, err)
+		}
+		state.remainingChallenges = nil
+		err = client.pollAuthorization(t.Context(), acme.Account{}, state, failedChallengeMap{})
+		if err == nil || errors.As(err, &retryableErr{}) {
+			t.Errorf("expected final failure without an alternative for %s: %v", typ, err)
+		}
+	}
+}
+
 func Test_validateOrderIdentifiers(t *testing.T) {
 	type args struct {
 		order *acme.Order
