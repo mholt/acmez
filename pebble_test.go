@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"io"
 	"log"
@@ -30,6 +31,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"code.pfad.fr/check"
 	"github.com/letsencrypt/pebble/v2/ca"
@@ -83,7 +85,7 @@ func (h *httpSolver) CleanUp(context.Context, acme.Challenge) error {
 
 func TestAlreadyReplaced(t *testing.T) {
 	solverPort, solver := newHttpSolver(t)
-	client := newAcmeClient(t, solverPort, 0)
+	client, store := newAcmeClient(t, solverPort, 0, "rsa")
 	c := acmez.Client{
 		Client: client,
 		ChallengeSolvers: map[string]acmez.Solver{
@@ -110,7 +112,7 @@ func TestAlreadyReplaced(t *testing.T) {
 	check.Equal(t, nil, err)
 
 	{
-		// initial relacement
+		// initial replacement
 		csr, err := acmez.NewCSR(certKey, sans)
 		check.Equal(t, nil, err)
 		params, err := acmez.OrderParametersFromCSR(account, csr)
@@ -118,6 +120,28 @@ func TestAlreadyReplaced(t *testing.T) {
 		params.Replaces = toReplace
 		_, err = c.ObtainCertificate(t.Context(), params)
 		check.Equal(t, nil, err)
+	}
+
+	// Pebble marks the original order asynchronously after issuing the
+	// replacement. Read IsReplaced under the order lock and synchronize via
+	// the store lock with the next request's lookup. Pebble reads the flag
+	// after that lookup without taking the order lock.
+	original, err := store.GetOrderByIssuedSerial(hex.EncodeToString(toReplace.SerialNumber.Bytes()))
+	check.Equal(t, nil, err).Fatal()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		store.Lock()
+		original.RLock()
+		replaced := original.IsReplaced
+		original.RUnlock()
+		store.Unlock()
+		if replaced {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Pebble did not mark the certificate as replaced")
+		}
+		time.Sleep(time.Millisecond)
 	}
 
 	{
@@ -132,22 +156,21 @@ func TestAlreadyReplaced(t *testing.T) {
 	}
 }
 
-func newAcmeClient(t *testing.T, httpPort, tlsPort int) *acme.Client {
-	s := newPebbleServer(t, httpPort, tlsPort)
+func newAcmeClient(t *testing.T, httpPort, tlsPort int, keyAlg string) (*acme.Client, *db.MemoryStore) {
+	s, store := newPebbleServer(t, httpPort, tlsPort, keyAlg)
 	return &acme.Client{
 		Directory:  s.URL + wfe.DirectoryPath,
 		HTTPClient: s.Client(),
 		// Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
+	}, store
 }
 
-func newPebbleServer(t *testing.T, httpPort, tlsPort int) *httptest.Server {
+func newPebbleServer(t *testing.T, httpPort, tlsPort int, keyAlg string) (*httptest.Server, *db.MemoryStore) {
 	t.Setenv("PEBBLE_VA_NOSLEEP", "1") // https://github.com/letsencrypt/pebble/blob/23ab0beb482ac4760d7f3064141128a74d0d9430/va/va.go#L51
 	// logger := log.New(t.Output(), "test", log.Llongfile)
 	logger := log.New(io.Discard, "test", log.Llongfile)
 	db := db.NewMemoryStore()
-	keyAlg := "rsa"
 	alternateRoots := 0
 	chainLength := 1
 	profiles := map[string]ca.Profile{
@@ -163,5 +186,5 @@ func newPebbleServer(t *testing.T, httpPort, tlsPort int) *httptest.Server {
 	s := httptest.NewUnstartedServer(wfeImpl.Handler())
 	s.StartTLS()
 	t.Cleanup(s.Close)
-	return s
+	return s, db
 }

@@ -15,11 +15,35 @@
 package acme
 
 import (
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestBadSignatureAlgorithm(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set(replayNonce, "bm9uY2U")
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"type":"urn:ietf:params:acme:error:badSignatureAlgorithm","algorithms":["ES384","ML-DSA-44"]}`)
+	}))
+	defer server.Close()
+	client := Client{dir: Directory{NewNonce: server.URL, NewAccount: server.URL}}
+	_, err := client.GetAccount(t.Context(), Account{PrivateKey: testKey})
+	var problem Problem
+	if !errors.As(err, &problem) || problem.Type != ProblemTypeBadSignatureAlgorithm ||
+		!slices.Equal(problem.Algorithms, []string{"ES384", "ML-DSA-44"}) {
+		t.Fatalf("missing CA algorithm list in %+v (%v)", problem, err)
+	}
+}
 
 func TestExtractLinks(t *testing.T) {
 	// Original test code by Isaac (https://github.com/eggsampler/acme)

@@ -89,7 +89,7 @@ func highLevelExample() error {
 	// the ACME CA; it needs a private key which should obviously be
 	// different from any key used for certificates! BE SURE TO SAVE THE
 	// PRIVATE KEY SO YOU CAN REUSE THE ACCOUNT.
-	accountPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	accountPrivateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generating account key: %v", err)
 	}
@@ -108,7 +108,7 @@ func highLevelExample() error {
 	}
 
 	// Every certificate needs a key.
-	certPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	certPrivateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generating certificate key: %v", err)
 	}

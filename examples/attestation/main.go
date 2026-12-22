@@ -17,20 +17,15 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"log"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"os"
 
@@ -143,7 +138,7 @@ func attestationExample(csr *x509.CertificateRequest) error {
 	// Before you can get a cert, you'll need an account registered with
 	// the ACME CA; it needs a private key which should obviously be
 	// different from any key used for certificates!
-	accountPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	accountPrivateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generating account key: %v", err)
 	}
@@ -172,7 +167,7 @@ func attestationExample(csr *x509.CertificateRequest) error {
 			Logger: logger,
 		},
 		ChallengeSolvers: map[string]acmez.Solver{
-			acme.ChallengeTypeDeviceAttest01: attSolver{account},
+			acme.ChallengeTypeDeviceAttest01: attSolver{},
 		},
 	}
 
@@ -207,11 +202,8 @@ func attestationExample(csr *x509.CertificateRequest) error {
 	return nil
 }
 
-// attSolver is a acmez.Solver That requires you to provide the attestation
-// statement.
-type attSolver struct {
-	account acme.Account
-}
+// attSolver asks the user to provide the attestation statement.
+type attSolver struct{}
 
 func (s attSolver) Present(ctx context.Context, chal acme.Challenge) error {
 	log.Printf("[DEBUG] present: %#v", chal)
@@ -226,20 +218,12 @@ func (s attSolver) CleanUp(ctx context.Context, chal acme.Challenge) error {
 func (s attSolver) Payload(ctx context.Context, chal acme.Challenge) (any, error) {
 	log.Printf("[DEBUG] payload: %#v", chal)
 
-	// Calculate key authorization. This is the data that we need to sign to
-	// validate the device attestation challenge.
-	thumbprint, err := jwkThumbprint(s.account.PrivateKey.Public())
-	if err != nil {
-		return nil, err
-	}
-	keyAuthorization := fmt.Sprintf("%s.%s", chal.Token, thumbprint)
-
 	fmt.Println()
 	fmt.Println("Now you need to sign following keyAuthorization:")
-	fmt.Println(keyAuthorization)
+	fmt.Println(chal.KeyAuthorization)
 	fmt.Println()
 	fmt.Println("To do this you can use step-kms-plugin running:")
-	fmt.Printf("echo -n %s | step kms attest --format step \"yubikey:slot-id=82?pin-value=123456\"\n", keyAuthorization)
+	fmt.Printf("echo -n %s | step kms attest --format step \"yubikey:slot-id=82?pin-value=123456\"\n", chal.KeyAuthorization)
 	fmt.Println()
 	fmt.Println("Please enter the base64 output and press Enter:")
 	reader := bufio.NewReaderSize(os.Stdin, 4096)
@@ -251,57 +235,4 @@ func (s attSolver) Payload(ctx context.Context, chal acme.Challenge) (any, error
 	return map[string]string{
 		"attObj": attObj,
 	}, nil
-}
-
-// jwkThumbprint creates a JWK thumbprint out of pub
-// as specified in https://tools.ietf.org/html/rfc7638.
-func jwkThumbprint(pub crypto.PublicKey) (string, error) {
-	jwk, err := jwkEncode(pub)
-	if err != nil {
-		return "", err
-	}
-	b := sha256.Sum256([]byte(jwk))
-	return base64.RawURLEncoding.EncodeToString(b[:]), nil
-}
-
-// jwkEncode encodes public part of an RSA or ECDSA key into a JWK.
-// The result is also suitable for creating a JWK thumbprint.
-// https://tools.ietf.org/html/rfc7517
-func jwkEncode(pub crypto.PublicKey) (string, error) {
-	switch pub := pub.(type) {
-	case *rsa.PublicKey:
-		// https://tools.ietf.org/html/rfc7518#section-6.3.1
-		n := pub.N
-		e := big.NewInt(int64(pub.E))
-		// Field order is important.
-		// See https://tools.ietf.org/html/rfc7638#section-3.3 for details.
-		return fmt.Sprintf(`{"e":"%s","kty":"RSA","n":"%s"}`,
-			base64.RawURLEncoding.EncodeToString(e.Bytes()),
-			base64.RawURLEncoding.EncodeToString(n.Bytes()),
-		), nil
-	case *ecdsa.PublicKey:
-		// https://tools.ietf.org/html/rfc7518#section-6.2.1
-		p := pub.Curve.Params()
-		n := p.BitSize / 8
-		if p.BitSize%8 != 0 {
-			n++
-		}
-		x := pub.X.Bytes()
-		if n > len(x) {
-			x = append(make([]byte, n-len(x)), x...)
-		}
-		y := pub.Y.Bytes()
-		if n > len(y) {
-			y = append(make([]byte, n-len(y)), y...)
-		}
-		// Field order is important.
-		// See https://tools.ietf.org/html/rfc7638#section-3.3 for details.
-		return fmt.Sprintf(`{"crv":"%s","kty":"EC","x":"%s","y":"%s"}`,
-			p.Name,
-			base64.RawURLEncoding.EncodeToString(x),
-			base64.RawURLEncoding.EncodeToString(y),
-		), nil
-	default:
-		return "", fmt.Errorf("unsupported key type %T", pub)
-	}
 }

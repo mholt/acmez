@@ -26,6 +26,7 @@ In other words, the `acmez` package is **porcelain** while the `acme` package is
 - Context cancellation (suitable for high-frequency config changes or reloads)
 - Highly flexible and customizable
 - External Account Binding (EAB) support
+- ML-DSA account and certificate keys with Go 1.27 or later
 - Tested with numerous ACME CAs (more than just Let's Encrypt)
 - Implements niche aspects of RFC 8555 (such as alt cert chains and account key rollover)
 - Efficient solving of large SAN lists (e.g. for slow DNS record propagation)
@@ -51,7 +52,17 @@ go get github.com/mholt/acmez/v3
 See the [`examples` folder](https://github.com/mholt/acmez/tree/master/examples) for tutorials on how to use either package. **Most users should follow the [porcelain guide](https://github.com/mholt/acmez/blob/master/examples/porcelain/main.go) to get started.**
 
 
+### Post-quantum signatures
+
+With Go 1.27 or later, ACMEz supports ML-DSA-44, ML-DSA-65, and ML-DSA-87 from `crypto/mldsa`. The CA decides which algorithms it accepts for accounts and certificates independently. Use separate keys for the two roles.
+
+For example, generate an account key with `key, err := mldsa.GenerateKey(mldsa.MLDSA44())`. After checking the error, set `acme.Account.PrivateKey` to the key before registration, or pass it to `client.AccountKeyRollover` for an existing account. ACMEz uses [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html) for these signatures. If the CA returns `badSignatureAlgorithm`, check `acme.Problem.Algorithms` for the algorithms it advertised. ACMEz leaves the choice to you.
+
+For an ML-DSA certificate, pass a dedicated certificate key to `client.ObtainCertificateForSANs` or `acmez.NewCSR`. Check the CA's profile requirements before ordering.
+
 ### Certificate properties and optional alternates
+
+To request a profile such as `mtcshortlived`, check `dir.Meta != nil` and look up the profile in `dir.Meta.Profiles` after calling `client.GetDirectory(ctx)`. Set `acmez.OrderParameters.Profile` to the profile name and pass the parameters to `client.ObtainCertificate`.
 
 Certificate downloads accept ordinary PEM chains and the [certificate properties format](https://www.ietf.org/archive/id/draft-ietf-tls-trust-anchor-ids-08.html#section-7). Each `acme.Certificate` keeps the certificates in `ChainPEM` and exposes the binary `TrustAnchorID` and `TrustAnchorGroups` separately. These values help a TLS server select a path. They do not establish trust.
 
@@ -79,7 +90,7 @@ client := acmez.Client{
 }
 ```
 
-If you're implementing a tls-alpn-01 solver, the `acmez` package can help. It has the constant [`ACMETLS1Protocol`](https://pkg.go.dev/github.com/mholt/acmez/v3#pkg-constants) which you can use to identify challenge handshakes by inspecting the ClientHello's ALPN extension. Simply complete the handshake using a certificate from the [`acmez.TLSALPN01ChallengeCert()`](https://pkg.go.dev/github.com/mholt/acmez/v3#TLSALPN01ChallengeCert) function to solve the challenge.
+For tls-alpn-01, look for [`acmez.ACMETLS1Protocol`](https://pkg.go.dev/github.com/mholt/acmez/v3#ACMETLS1Protocol) in the ClientHello's ALPN extension. Serve the certificate from [`acmez.TLSALPN01ChallengeCert`](https://pkg.go.dev/github.com/mholt/acmez/v3#TLSALPN01ChallengeCert) for the matching challenge handshake. It generates a fresh ECDSA P-384 key. To supply your own dedicated challenge key, use [`acmez.TLSALPN01ChallengeCertWithSigner`](https://pkg.go.dev/github.com/mholt/acmez/v3#TLSALPN01ChallengeCertWithSigner). For ML-DSA, both Go 1.27 or later and a CA validator that supports ML-DSA over TLS 1.3 are needed.
 
 
 
