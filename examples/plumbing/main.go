@@ -54,7 +54,7 @@ func lowLevelExample() error {
 	// before you can get a cert, you'll need an account registered with
 	// the ACME CA - it also needs a private key and should obviously be
 	// different from any key used for certificates!
-	accountPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	accountPrivateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generating account key: %v", err)
 	}
@@ -142,7 +142,7 @@ func lowLevelExample() error {
 	// do not want to waste the ACME transaction, you should do this at
 	// the top *before* starting ACME, but since key material is sensitive,
 	// avoid storing it anywhere until you get the certificate
-	certPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	certPrivateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generating certificate key: %v", err)
 	}

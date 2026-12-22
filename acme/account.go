@@ -91,8 +91,10 @@ type Account struct {
 	// not serialized as JSON and must be stored separately (usually
 	// a PEM-encoded file).
 	//
-	// This is a required field when creating a new account. ECDSA signers
-	// must return ASN.1 DER signatures as specified by crypto.Signer.
+	// This is a required field when creating a new account. Supported keys
+	// are RSA, ECDSA (P-256, P-384, P-521), and, with Go 1.27 or later,
+	// ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964). ECDSA signers must
+	// return ASN.1 DER signatures as specified by crypto.Signer.
 	PrivateKey crypto.Signer `json:"-"`
 }
 
