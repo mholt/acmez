@@ -39,6 +39,7 @@ import (
 	"log/slog"
 	weakrand "math/rand"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -245,16 +246,27 @@ func validateOrderIdentifiers(order *acme.Order, csr *x509.CertificateRequest) e
 	// which hides a genuine mismatch elsewhere in the list
 	unmatched := make(map[acme.Identifier]int, len(csrIdentifiers))
 	for _, csrIdentifier := range csrIdentifiers {
-		unmatched[csrIdentifier]++
+		unmatched[comparableIdentifier(csrIdentifier)]++
 	}
 	for _, identifier := range order.Identifiers {
-		if unmatched[identifier] == 0 {
+		key := comparableIdentifier(identifier)
+		if unmatched[key] == 0 {
 			return fmt.Errorf("identifiers in Order %v do not match the identifiers extracted from CSR %v", order.Identifiers, csrIdentifiers)
 		}
-		unmatched[identifier]--
+		unmatched[key]--
 	}
 
 	return nil
+}
+
+// comparableIdentifier returns id in a form that can be compared with ==.
+// Domain names are case-insensitive, and servers such as Boulder lowercase
+// them in the order, whereas the CSR has them as given by the user.
+func comparableIdentifier(id acme.Identifier) acme.Identifier {
+	if id.Type == "dns" {
+		id.Value = strings.ToLower(id.Value)
+	}
+	return id
 }
 
 // getAuthzObjects constructs stateful authorization objects for each authz on the order.

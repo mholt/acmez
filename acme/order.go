@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -155,12 +156,29 @@ func (c *Client) NewOrder(ctx context.Context, account Account, order Order) (Or
 			return order, fmt.Errorf("unknown profile name '%s'; supported profiles: %v", order.Profile, c.dir.Meta.Profiles)
 		}
 	}
-	resp, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, c.dir.NewOrder, orderPayload(order), &order)
+
+	// The response is decoded into order, and encoding/json reuses existing
+	// slices and pointers, so detach them from the caller's value first.
+	payload := orderPayload(order)
+	order.Identifiers = slices.Clone(order.Identifiers)
+	order.Authorizations = nil
+	order.NotBefore, order.NotAfter = cloneTime(order.NotBefore), cloneTime(order.NotAfter)
+	order.Error = nil
+
+	resp, err := c.httpPostJWS(ctx, account.PrivateKey, account.Location, c.dir.NewOrder, payload, &order)
 	if err != nil {
 		return order, err
 	}
 	order.Location = resp.Header.Get("Location")
 	return order, nil
+}
+
+func cloneTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	clone := *t
+	return &clone
 }
 
 // newOrderRequest is the new-order body from RFC 8555 section 7.4.
