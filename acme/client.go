@@ -113,24 +113,32 @@ func (c *Client) provisionDirectory(ctx context.Context) error {
 	if c.Directory == "" {
 		return fmt.Errorf("missing directory URL")
 	}
-	// prefer cached version if it's recent enough
-	directoriesMu.Lock()
-	defer directoriesMu.Unlock()
-	if dir, ok := directories[c.Directory]; ok {
-		if time.Since(dir.retrieved) < 12*time.Hour {
-			c.dir = dir.Directory
-			return nil
-		}
+	// Clients often start at the same time, so let only one of them get a
+	// directory while the others wait for the result. This must not hold up
+	// clients of other CAs, nor outlast the context.
+	cached := getCachedDirectory(c.Directory)
+	select {
+	case cached.sem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	_, err := c.httpReq(ctx, http.MethodGet, c.Directory, nil, (*directoryResponse)(&c.dir))
+	defer func() { <-cached.sem }()
+	// prefer cached version if it's recent enough
+	if !cached.retrieved.IsZero() && time.Since(cached.retrieved) < 12*time.Hour {
+		c.dir = cached.Directory
+		return nil
+	}
+	var dir Directory
+	_, err := c.httpReq(ctx, http.MethodGet, c.Directory, nil, (*directoryResponse)(&dir))
 	if err != nil {
 		return err
 	}
-	if c.dir.NewOrder == "" {
+	if dir.NewOrder == "" {
 		// catch faulty ACME servers that may not return proper HTTP status on errors
-		return fmt.Errorf("server did not return error headers, but required directory fields are missing: %+v", c.dir)
+		return fmt.Errorf("server did not return error headers, but required directory fields are missing: %+v", dir)
 	}
-	directories[c.Directory] = cachedDirectory{c.dir, time.Now()}
+	c.dir = dir
+	cached.Directory, cached.retrieved = dir, time.Now()
 	return nil
 }
 
@@ -262,13 +270,30 @@ func (s *stack) pop() string {
 // directories to speed things up a bit for the user.
 // Keyed by directory URL.
 var (
-	directories   = make(map[string]cachedDirectory)
-	directoriesMu sync.Mutex
+	directories   = make(map[string]*cachedDirectory)
+	directoriesMu sync.Mutex // protects only the map; do not hold it during requests
 )
 
 type cachedDirectory struct {
+	// sem is a mutex (as a channel, so that waiting for it can be
+	// canceled) that protects the other fields.
+	sem chan struct{}
+
 	Directory
-	retrieved time.Time
+	retrieved time.Time // zero if not retrieved yet
+}
+
+// getCachedDirectory returns the cache entry for the directory URL,
+// which is created if needed.
+func getCachedDirectory(directoryURL string) *cachedDirectory {
+	directoriesMu.Lock()
+	defer directoriesMu.Unlock()
+	cached, ok := directories[directoryURL]
+	if !ok {
+		cached = &cachedDirectory{sem: make(chan struct{}, 1)}
+		directories[directoryURL] = cached
+	}
+	return cached
 }
 
 // replayNonce is the header field that contains a new
