@@ -181,6 +181,10 @@ func (c *Client) ObtainCertificate(ctx context.Context, params OrderParameters) 
 
 		return nil, fmt.Errorf("solving challenges: %w (order=%s)", err, order.Location)
 	}
+	if err != nil {
+		// the last attempt failed with an error that would have been retried
+		return nil, err
+	}
 
 	if c.Logger != nil {
 		c.Logger.Info("validations succeeded; finalizing order", slog.String("order", order.Location))
