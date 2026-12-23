@@ -129,6 +129,20 @@ func Test_validateOrderIdentifiers(t *testing.T) {
 			},
 		},
 		{
+			name: "ok/dns-different-case",
+			args: args{
+				order: &acme.Order{
+					Identifiers: []acme.Identifier{
+						{Type: "dns", Value: "a.example.com"},
+						{Type: "dns", Value: "b.example.com"},
+					},
+				},
+				csr: &x509.CertificateRequest{
+					DNSNames: []string{"B.example.com", "a.Example.com"},
+				},
+			},
+		},
+		{
 			name: "ok/single-ip",
 			args: args{
 				order: &acme.Order{
