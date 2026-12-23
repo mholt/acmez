@@ -222,7 +222,13 @@ func validAccountURL(raw string) bool {
 //
 // This method uses the account.Location value as the account URL.
 func (c *Client) UpdateAccount(ctx context.Context, account Account) (Account, error) {
-	return c.postAccount(ctx, account.Location, accountObject{Account: account})
+	updated, err := c.postAccount(ctx, account.Location, accountObject{Account: account})
+	if err == nil && updated.Location == "" {
+		// Servers only have to send the account URL when an account is
+		// created or looked up (§7.3, §7.3.1), so keep the one we have.
+		updated.Location = account.Location
+	}
+	return updated, err
 }
 
 type keyChangeRequest struct {

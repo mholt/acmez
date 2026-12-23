@@ -86,6 +86,40 @@ func TestVerifyAccount(t *testing.T) {
 	}
 }
 
+func TestUpdateAccountKeepsLocation(t *testing.T) {
+	for _, tc := range []struct{ name, header, want string }{
+		{"no Location header", "", "/acct/1"},
+		{"new Location header", "/acct/2", "/acct/2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(replayNonce, "bm9uY2U")
+				if r.Method == http.MethodHead {
+					return
+				}
+				if tc.header != "" {
+					w.Header().Set("Location", "http://"+r.Host+tc.header)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"status":"valid","contact":["mailto:new@example.com"]}`)
+			}))
+			defer srv.Close()
+			c := Client{dir: Directory{NewNonce: srv.URL + "/nonce"}}
+			account, err := c.UpdateAccount(t.Context(), Account{
+				Contact:    []string{"mailto:new@example.com"},
+				Location:   srv.URL + "/acct/1",
+				PrivateKey: testKey,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := srv.URL + tc.want; account.Location != want {
+				t.Errorf("got account URL %q, want %q", account.Location, want)
+			}
+		})
+	}
+}
+
 func TestValidAccountURL(t *testing.T) {
 	for _, raw := range []string{
 		"", "/acct/1", "http://ca.test/acct/1", "https:///acct/1", "https://user@ca.test/acct/1",
