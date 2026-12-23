@@ -333,7 +333,12 @@ func nextOrderAction(order Order) (orderAction, error) {
 	case StatusInvalid:
 		// "invalid": The certificate will not be issued.  Consider this
 		//      order process abandoned.
-		return actionDone, fmt.Errorf("final order is invalid: %w", order.Error)
+		if order.Error == nil {
+			return actionDone, fmt.Errorf("final order is invalid")
+		}
+		// wrap the Problem value, not the pointer, as everywhere else in this
+		// package, so that it can be found with errors.As(err, &problem)
+		return actionDone, fmt.Errorf("final order is invalid: %w", *order.Error)
 
 	case StatusPending:
 		// "pending": The server does not believe that the client has
