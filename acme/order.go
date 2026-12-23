@@ -240,17 +240,28 @@ func (c *Client) FinalizeOrder(ctx context.Context, account Account, order Order
 
 	maxDuration := c.pollTimeout()
 	start := time.Now()
-	for time.Since(start) < maxDuration {
+	for {
+		remaining := maxDuration - time.Since(start)
+		if remaining <= 0 {
+			break
+		}
+
 		// querying an order is expensive on the server-side, so we
 		// shouldn't do it too frequently; honor server preference
 		interval, err := retryAfter(resp, c.pollInterval())
 		if err != nil {
 			return order, err
 		}
+		if interval > remaining {
+			interval = remaining
+		}
 		select {
 		case <-time.After(interval):
 		case <-ctx.Done():
 			return order, ctx.Err()
+		}
+		if time.Since(start) >= maxDuration {
+			break
 		}
 
 		if action == actionFinalize {

@@ -2,6 +2,9 @@ package acme
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -51,5 +54,32 @@ func TestNewOrderPayloadOmitsResponseFields(t *testing.T) {
 	want := `{"identifiers":[{"type":"dns","value":"example.com"}]}`
 	if string(bare) != want {
 		t.Fatalf("got %s", bare)
+	}
+}
+
+func TestFinalizeOrderRespectsPollTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(replayNonce, "bm9uY2U")
+		if r.Method == http.MethodHead {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "5")
+		_, _ = io.WriteString(w, `{"status":"processing"}`)
+	}))
+	defer srv.Close()
+
+	c := Client{
+		PollTimeout: 100 * time.Millisecond,
+		dir:         Directory{NewNonce: srv.URL + "/nonce"},
+	}
+	order := Order{Location: srv.URL + "/order", Finalize: srv.URL + "/finalize"}
+	start := time.Now()
+	_, err := c.FinalizeOrder(t.Context(), Account{PrivateKey: testKey, Location: srv.URL + "/acct"}, order, nil)
+	if err == nil || err.Error() != "order took too long" {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("exceeded the poll timeout: %s", elapsed)
 	}
 }
