@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"log/slog"
 	weakrand "math/rand"
+	"net/http"
 	"sort"
 	"sync"
 	"time"
@@ -207,7 +208,7 @@ func (c *Client) ObtainCertificate(ctx context.Context, params OrderParameters) 
 	}
 
 	// finally, download the certificate
-	certChains, err := c.Client.GetCertificateChain(ctx, params.Account, order.Certificate)
+	certChains, err := c.downloadIssued(ctx, params.Account, order)
 	if err != nil {
 		return nil, fmt.Errorf("downloading certificate chain from %s: %w (order=%s)",
 			order.Certificate, err, order.Location)
@@ -224,6 +225,47 @@ func (c *Client) ObtainCertificate(ctx context.Context, params OrderParameters) 
 	}
 
 	return certChains, nil
+}
+
+// downloadIssued downloads the certificate of a valid order. A CA may answer
+// the certificate URL with 404 before the certificate it just issued can be
+// read there: Let's Encrypt serves downloads from a database replica that can
+// lag behind issuance. The certificate exists and counts against rate limits,
+// so the same URL is tried again until the poll timeout; giving up here makes
+// callers place a new order, which issues (and pays for) another certificate.
+func (c *Client) downloadIssued(ctx context.Context, account acme.Account, order acme.Order) ([]acme.Certificate, error) {
+	timeout := c.Client.PollTimeout
+	if timeout == 0 {
+		timeout = 5 * time.Minute
+	}
+	interval := c.Client.PollInterval
+	if interval == 0 {
+		interval = 250 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		chains, err := c.Client.GetCertificateChain(ctx, account, order.Certificate)
+		var problem acme.Problem
+		if err == nil || !errors.As(err, &problem) || problem.Status != http.StatusNotFound {
+			return chains, err
+		}
+		wait := min(interval, time.Until(deadline))
+		if wait <= 0 {
+			return nil, err
+		}
+		if c.Logger != nil {
+			c.Logger.Warn("the issued certificate is not at its URL yet; asking again",
+				slog.String("order", order.Location),
+				slog.String("certificate", order.Certificate),
+				slog.Duration("in", wait))
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w (last: %w)", ctx.Err(), err)
+		}
+		interval = min(interval*2, 10*time.Second)
+	}
 }
 
 // validateOrderIdentifiers checks if the ACME identifiers provided for the
