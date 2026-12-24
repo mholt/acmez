@@ -31,13 +31,23 @@
 package acmez
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mholt/acmez/v3/acme"
 )
@@ -420,6 +430,66 @@ func Test_validateOrderIdentifiers(t *testing.T) {
 
 			if err != nil {
 				t.Errorf("validateOrderIdentifiers() unexpected error = %v", err)
+			}
+		})
+	}
+}
+
+func TestDownloadIssuedRetriesNotFound(t *testing.T) {
+	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("test")})
+	for _, tc := range []struct {
+		name      string
+		notFound  int
+		status    int
+		wantAsked int
+		wantErr   bool
+	}{
+		{name: "lagging replica", notFound: 2, status: http.StatusNotFound, wantAsked: 3},
+		{name: "never found", notFound: 1 << 30, status: http.StatusNotFound, wantErr: true},
+		{name: "other error is final", notFound: 1 << 30, status: http.StatusForbidden, wantAsked: 1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Replay-Nonce", "bm9uY2U")
+				switch r.URL.Path {
+				case "/dir":
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"newNonce":"http://%[1]s/nonce","newAccount":"http://%[1]s/account","newOrder":"http://%[1]s/order"}`, r.Host)
+				case "/nonce":
+				case "/cert":
+					if int(asked.Add(1)) <= tc.notFound {
+						w.Header().Set("Content-Type", "application/problem+json")
+						w.WriteHeader(tc.status)
+						fmt.Fprintf(w, `{"type":"urn:ietf:params:acme:error:malformed","detail":"Certificate not found","status":%d}`, tc.status)
+						return
+					}
+					w.Header().Set("Content-Type", "application/pem-certificate-chain")
+					w.Write(block)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := Client{Client: &acme.Client{
+				Directory:    srv.URL + "/dir",
+				PollInterval: time.Millisecond,
+				PollTimeout:  200 * time.Millisecond,
+			}}
+			account := acme.Account{PrivateKey: key, Location: srv.URL + "/account"}
+			chains, err := client.downloadIssued(t.Context(), account, acme.Order{Certificate: srv.URL + "/cert"})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("got error %v, want error: %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && (len(chains) != 1 || !bytes.Equal(chains[0].ChainPEM, block)) {
+				t.Errorf("got %d chains, want the issued one", len(chains))
+			}
+			if tc.wantAsked > 0 && int(asked.Load()) != tc.wantAsked {
+				t.Errorf("certificate URL asked %d times, want %d", asked.Load(), tc.wantAsked)
 			}
 		})
 	}
